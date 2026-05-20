@@ -1,49 +1,95 @@
-import pandas as pd
-import numpy as np
-from xgboost import XGBClassifier
-from sklearn.metrics import classification_report,roc_auc_score, confusion_matrix
-import matplotlib.pyplot as plt
-import seaborn as sns
+"""
+Baseline XGBoost training. Use xgboost_tuning.py for hyperparameter search.
+
+Reads:  data/{X_train.csv, X_test.csv, y_train.csv, y_test.csv}
+Writes: data/model_xgboost_baseline.pkl, data/metrics_xgboost_baseline.json
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
 import joblib
-
-# chargement
-print("Chargement des donneés...")
-path = 'data/'
-X_train = pd.read_csv(path + 'X_train.csv', dtype=np.float32)
-y_train = pd.read_csv(path + 'y_train.csv').values.ravel()
-X_test = pd.read_csv(path + 'X_test.csv', dtype=np.float32)
-y_test = pd.read_csv(path + 'y_test.csv').values.ravel()
-
-# Entrainement XGBoost
-print("\nEntrainement de XGBoost ...")
-
-model_xgb = XGBClassifier(
-    n_estimators=100,
-    max_depth=6,
-    learning_rate=0.1,
-    scale_pos_weight=4,
-    tree_method='hist',
-    random_state=42,
-    n_jobs=-1
+import numpy as np
+import pandas as pd
+from sklearn.metrics import (
+    classification_report,
+    confusion_matrix,
+    precision_recall_curve,
+    roc_auc_score,
 )
+from xgboost import XGBClassifier
 
-model_xgb.fit(X_train, y_train)
+DATA = Path("data")
 
-# Sauvgarde
-joblib.dump(model_xgb, 'data/modele_xgboost.pkl')
-print("Modele XGBoost sauvgardé")
 
-# evaluation
-y_prob = model_xgb.predict_proba(X_test)[:, 1]
-y_pred = model_xgb.predict(X_test)
+def load() -> tuple[pd.DataFrame, np.ndarray, pd.DataFrame, np.ndarray]:
+    X_train = pd.read_csv(DATA / "X_train.csv", dtype=np.float32)
+    X_test = pd.read_csv(DATA / "X_test.csv", dtype=np.float32)
+    y_train = pd.read_csv(DATA / "y_train.csv").values.ravel()
+    y_test = pd.read_csv(DATA / "y_test.csv").values.ravel()
+    for d in (X_train, X_test):
+        d.replace([np.inf, -np.inf], np.nan, inplace=True)
+        d.fillna(0, inplace=True)
+    return X_train, y_train, X_test, y_test
 
-print("\n PERFORMANCE XGBOOST")
-print(f"ROC_AUC Score : {roc_auc_score(y_test, y_prob):.4f}")
-print(classification_report(y_test, y_pred))
 
-# Matrice de confusion
-plt.figure(figsize=(8,6))
-sns.heatmap(confusion_matrix(y_test, y_pred), annot=True, fmt='d', cmap='Greens')
-plt.title('Matrice de Confusion XGBoost')
-plt.show()
+def recall_at_precision(y_true: np.ndarray, y_prob: np.ndarray, min_precision: float):
+    p, r, t = precision_recall_curve(y_true, y_prob)
+    mask = p[:-1] >= min_precision
+    if not mask.any():
+        return 0.0, None
+    idx = np.argmax(r[:-1][mask])
+    chosen = np.where(mask)[0][idx]
+    return float(r[:-1][mask][idx]), float(t[chosen])
 
+
+def main() -> None:
+    print("loading data ...")
+    X_train, y_train, X_test, y_test = load()
+    pos_weight = (len(y_train) - y_train.sum()) / max(y_train.sum(), 1)
+
+    print(f"training baseline XGBoost (scale_pos_weight={pos_weight:.2f}) ...")
+    model = XGBClassifier(
+        n_estimators=300,
+        max_depth=6,
+        learning_rate=0.08,
+        subsample=0.85,
+        colsample_bytree=0.85,
+        min_child_weight=2,
+        scale_pos_weight=pos_weight,
+        tree_method="hist",
+        eval_metric="auc",
+        random_state=42,
+        n_jobs=-1,
+    )
+    model.fit(X_train, y_train, eval_set=[(X_test, y_test)], verbose=False)
+
+    y_prob = model.predict_proba(X_test)[:, 1]
+    y_pred = (y_prob >= 0.5).astype(int)
+
+    auc = roc_auc_score(y_test, y_prob)
+    rec_at_p50, t_at_p50 = recall_at_precision(y_test, y_prob, 0.50)
+    rec_at_p40, t_at_p40 = recall_at_precision(y_test, y_prob, 0.40)
+    tn, fp, fn, tp = confusion_matrix(y_test, y_pred).ravel()
+
+    metrics = {
+        "roc_auc": auc,
+        "recall_at_precision_0.50": rec_at_p50,
+        "threshold_at_precision_0.50": t_at_p50,
+        "recall_at_precision_0.40": rec_at_p40,
+        "threshold_at_precision_0.40": t_at_p40,
+        "confusion_matrix_at_0.5": {"tn": int(tn), "fp": int(fp), "fn": int(fn), "tp": int(tp)},
+        "scale_pos_weight": float(pos_weight),
+        "n_features": int(X_train.shape[1]),
+    }
+    print(json.dumps(metrics, indent=2))
+    print(classification_report(y_test, y_pred))
+
+    joblib.dump(model, DATA / "model_xgboost_baseline.pkl")
+    (DATA / "metrics_xgboost_baseline.json").write_text(json.dumps(metrics, indent=2))
+    print("saved model_xgboost_baseline.pkl and metrics_xgboost_baseline.json")
+
+
+if __name__ == "__main__":
+    main()

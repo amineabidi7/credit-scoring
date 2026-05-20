@@ -1,11 +1,8 @@
 """
-config_v2.py
-------------
-Central knobs for the v2 pipeline. Threshold tuning, FastAPI, Streamlit and
-the business simulator all import from here so nothing is hardcoded twice.
+Central configuration: business cost matrix + artifact paths.
 
-Override any value from the environment with the CRED_<KEY> prefix.
-e.g. CRED_AVG_LOAN=20000 python threshold_tuning_v2.py
+Override any business value from the environment with the CRED_<KEY> prefix.
+Example: CRED_AVG_LOAN=20000 python threshold_tuning.py
 """
 from __future__ import annotations
 
@@ -18,16 +15,11 @@ def _env_float(name: str, default: float) -> float:
     return float(v) if v is not None else default
 
 
-def _env_int(name: str, default: int) -> int:
-    v = os.getenv(f"CRED_{name}")
-    return int(v) if v is not None else default
-
-
 @dataclass(frozen=True)
 class BusinessConfig:
     avg_loan: float = _env_float("AVG_LOAN", 15_000.0)
     interest_rate: float = _env_float("INTEREST_RATE", 0.10)
-    loss_given_default: float = _env_float("LGD", 1.0)  # fraction of principal lost
+    loss_given_default: float = _env_float("LGD", 1.0)
     min_precision: float = _env_float("MIN_PRECISION", 0.50)
 
     @property
@@ -46,14 +38,14 @@ class BusinessConfig:
 @dataclass(frozen=True)
 class Paths:
     data_dir: str = "data"
-    model_v2: str = "data/modele_xgboost_v2_opti.pkl"
-    model_v2_baseline: str = "data/modele_xgboost_v2.pkl"
-    features_v2: str = "data/features_v2.pkl"
-    preprocessor_v2: str = "data/preprocessor_v2.pkl"
-    raw_schema_v2: str = "data/raw_schema_v2.pkl"
-    threshold_v2: str = "data/threshold_v2.pkl"
-    threshold_v2_json: str = "data/threshold_v2.json"
-    chroma_dir: str = "data/chroma_v2"
+    model: str = "data/model_xgboost.pkl"
+    model_baseline: str = "data/model_xgboost_baseline.pkl"
+    features: str = "data/features.pkl"
+    preprocessor: str = "data/preprocessor.pkl"
+    raw_schema: str = "data/raw_schema.pkl"
+    threshold: str = "data/threshold.pkl"
+    threshold_json: str = "data/threshold.json"
+    chroma_dir: str = "data/chroma"
     regulatory_pdfs_dir: str = "data/regulatory_pdfs"
 
 

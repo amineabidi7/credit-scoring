@@ -1,1 +1,1 @@
-"""RAG regulatory engine for Credit Scoring v2."""
+"""RAG regulatory engine for Credit Scoring."""

@@ -1,16 +1,11 @@
 """
-rag/pipeline.py
----------------
 End-to-end glue: client_row → SHAP → retrieve → Claude → justification.
 
-This is the function the FastAPI /predict endpoint and the Streamlit UI both
-call. Failure modes are downgraded to a structured fallback so the *core*
-loan decision is always returned, even when retrieval or Claude is down.
+The core loan decision is always returned, even when retrieval or Claude
+is down — failure modes degrade into a structured fallback.
 
     from rag.pipeline import full_decision
-    result = full_decision(client_row, threshold=0.31)
-    # -> {decision, probability, threshold, shap_top, counterfactuals,
-    #     rag: {letter, citations, cache_usage}, warnings: [...]}
+    result = full_decision(client_row, threshold=0.44)
 """
 from __future__ import annotations
 
@@ -23,13 +18,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import joblib
 
-from config_v2 import PATHS
+from config import PATHS
 
 log = logging.getLogger(__name__)
 
 
 def _load_threshold() -> float:
-    p = Path(PATHS.threshold_v2)
+    p = Path(PATHS.threshold)
     if p.exists():
         return float(joblib.load(p))
     return 0.5
@@ -48,7 +43,7 @@ def full_decision(client_row, threshold: float | None = None,
           warnings: [str, ...]      # non-fatal degradations
         }
     """
-    from explain_shap_v2 import explain_client
+    from explain_shap import explain_client
 
     warnings: list[str] = []
     threshold = threshold if threshold is not None else _load_threshold()
@@ -139,7 +134,7 @@ def main():
     import numpy as np
     import pandas as pd
 
-    X_test = pd.read_csv(Path(PATHS.data_dir) / "X_test_v2.csv", dtype=np.float32, nrows=200)
+    X_test = pd.read_csv(Path(PATHS.data_dir) / "X_test.csv", dtype=np.float32, nrows=200)
     X_test.replace([np.inf, -np.inf], np.nan, inplace=True)
     X_test.fillna(0, inplace=True)
 

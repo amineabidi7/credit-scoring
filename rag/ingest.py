@@ -1,35 +1,21 @@
 """
-rag/ingest.py
--------------
-Ingest regulatory PDFs (Basel III, GDPR, EBA guidelines, etc.) into a
-persistent ChromaDB collection.
+Ingest regulatory PDFs (Basel III, GDPR, ...) into a persistent ChromaDB.
 
-Expected layout:
-
-    data/regulatory_pdfs/
-        basel_iii.pdf
-        gdpr.pdf
-        eba_guidelines.pdf
-        ...
-
-Run:
+Drop PDFs in data/regulatory_pdfs/ then:
     python -m rag.ingest
 
-Chunking:  RecursiveCharacterTextSplitter, ~500 tokens, overlap 50.
+Chunking:  RecursiveCharacterTextSplitter (~500 tokens, overlap 50).
 Embedding: sentence-transformers/all-MiniLM-L6-v2 (local, no API key).
-
-The collection name is `regulatory_v2`; metadata per chunk:
-    {source: filename, page: int, chunk_id: int}
+Collection metadata per chunk: {source: filename, page: int, chunk_id: int}.
 """
 from __future__ import annotations
 
 import sys
 from pathlib import Path
 
-# allow `python -m rag.ingest` and `python rag/ingest.py`
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from config_v2 import PATHS
+from config import PATHS
 
 COLLECTION = "regulatory_v2"
 CHUNK_SIZE = 500

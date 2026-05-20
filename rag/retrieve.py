@@ -1,13 +1,9 @@
 """
-rag/retrieve.py
----------------
-SHAP-feature → semantic query → top-k passage retrieval.
+SHAP feature → semantic query → top-k passage retrieval.
 
-Each engineered feature has a hand-curated regulatory query — the kind of
-phrase that should match Basel III articles on creditworthiness or GDPR
-articles on automated decisions.
+Each engineered feature has a hand-curated regulatory query (Basel III on
+creditworthiness, GDPR on automated decisions, etc.).
 
-Public API:
     passages = retrieve_for_features(top_features, k_per_feature=2)
     passages = retrieve(query, k=3)
 """
@@ -19,7 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from config_v2 import PATHS
+from config import PATHS
 
 COLLECTION = "regulatory_v2"
 

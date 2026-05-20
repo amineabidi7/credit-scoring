@@ -1,17 +1,14 @@
 """
-api/main.py
------------
-FastAPI serving layer for Credit Scoring v2.
+FastAPI serving layer.
 
     uvicorn api.main:app --host 0.0.0.0 --port 8000
 
 Endpoints:
     GET  /health
-    POST /predict           -> score + decision + SHAP
-    POST /predict/full      -> score + decision + SHAP + counterfactuals + RAG letter
+    POST /predict       -> score + decision + SHAP
+    POST /predict/full  -> score + decision + SHAP + counterfactuals + RAG letter
 
-Artifacts (model, preprocessor, features, threshold) are loaded once at
-startup via lifespan().
+Artifacts are loaded once at startup via lifespan().
 """
 from __future__ import annotations
 
@@ -31,7 +28,7 @@ from pydantic import BaseModel, Field
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from config_v2 import PATHS
+from config import PATHS
 
 ARTIFACTS: dict = {}
 
@@ -78,27 +75,27 @@ class FullResponse(PredictResponse):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     print("[api] loading artifacts ...")
-    pre_path = Path(PATHS.preprocessor_v2)
-    model_path = Path(PATHS.model_v2)
+    pre_path = Path(PATHS.preprocessor)
+    model_path = Path(PATHS.model)
     if not model_path.exists():
-        model_path = Path(PATHS.model_v2_baseline)
+        model_path = Path(PATHS.model_baseline)
     if not pre_path.exists() or not model_path.exists():
         raise RuntimeError(
-            f"Missing artifacts. Run feature_engineering_v2.py + training_xgboost_v2.py first.\n"
+            f"Missing artifacts. Run feature_engineering.py + training_xgboost.py first.\n"
             f"Looked for: {pre_path}, {model_path}"
         )
 
     ARTIFACTS["preprocessor"] = joblib.load(pre_path)
     ARTIFACTS["model"] = joblib.load(model_path)
-    ARTIFACTS["features"] = joblib.load(PATHS.features_v2)
-    ARTIFACTS["threshold"] = float(joblib.load(PATHS.threshold_v2)) if Path(PATHS.threshold_v2).exists() else 0.5
+    ARTIFACTS["features"] = joblib.load(PATHS.features)
+    ARTIFACTS["threshold"] = float(joblib.load(PATHS.threshold)) if Path(PATHS.threshold).exists() else 0.5
     print(f"[api] loaded model={model_path.name} threshold={ARTIFACTS['threshold']:.4f} n_features={len(ARTIFACTS['features'])}")
     yield
     ARTIFACTS.clear()
 
 
 app = FastAPI(
-    title="Credit Scoring v2 API",
+    title="Credit Scoring API",
     version="2.0.0",
     description="XGBoost + SHAP + DiCE + RAG (Basel III / GDPR) credit decision engine.",
     lifespan=lifespan,
@@ -107,12 +104,12 @@ app = FastAPI(
 
 def _preprocess(payload: ClientPayload) -> pd.DataFrame:
     """Apply the same feature engineering + ColumnTransformer used in training."""
-    from feature_engineering_v2 import add_v2_features
+    from feature_engineering import add_engineered_features
 
     raw = pd.DataFrame([payload.model_dump()])
     if raw["issue_d"].isna().all():
         raw["issue_d"] = "Dec-2018"
-    raw = add_v2_features(raw)
+    raw = add_engineered_features(raw)
     encoded = ARTIFACTS["preprocessor"].transform(raw)
     df = pd.DataFrame(encoded, columns=ARTIFACTS["features"]).astype(np.float32)
     df.replace([np.inf, -np.inf], np.nan, inplace=True)

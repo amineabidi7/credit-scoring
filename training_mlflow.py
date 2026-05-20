@@ -1,117 +1,205 @@
-import pandas as pd
-import numpy as np
-import xgboost as xgb
-from sklearn.metrics import roc_auc_score, f1_score, precision_recall_curve
-from sklearn.model_selection import train_test_split
-import mlflow
-import mlflow.xgboost
-import matplotlib.pyplot as plt
+"""
+MLflow integration: sweep of XGBoost configs + Model Registry.
+
+Logs params, metrics, model, threshold, PR curve and SHAP summary for each
+run. The best run by `profit_total_usd` is registered as `credit_scoring_v2`
+and promoted to Staging.
+
+    mlflow ui --backend-store-uri sqlite:///mlflow.db &
+    python training_mlflow.py
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
 import joblib
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import mlflow
+import mlflow.sklearn
+import numpy as np
+import pandas as pd
+import shap
+from mlflow.tracking import MlflowClient
+from sklearn.metrics import (
+    confusion_matrix,
+    precision_recall_curve,
+    roc_auc_score,
+)
+from xgboost import XGBClassifier
 
-# CONFIGURATION MLFLOW
-# on donne nom a l'experience
-mlflow.set_experiment("Credit_scoring_Project")
+from config import BUSINESS, PATHS
 
-def main():
-    # chargement des donneés
-    print("Chargement des donneés...")
-    path = 'data/'
-    X_train = pd.read_csv(path + 'X_train.csv', dtype=np.float32)
-    y_train = pd.read_csv(path + 'y_train.csv',).values.ravel()
-    X_test = pd.read_csv(path + 'X_test.csv', dtype=np.float32)
-    y_test = pd.read_csv(path + 'y_test.csv').values.ravel()
+mlflow.set_tracking_uri(os.getenv("MLFLOW_TRACKING_URI", "sqlite:///mlflow.db"))
+mlflow.set_experiment("Credit_Scoring_v2")
 
-    # Nettoyage
-    X_train = X_train.replace([np.inf, -np.inf], np.nan).fillna(0)
-    X_test = X_test.replace([np.inf, -np.inf], np.nan).fillna(0)
+DATA = Path(PATHS.data_dir)
+REGISTERED_NAME = "credit_scoring_v2"
 
 
-    # DEBUT DU RUN MLFLOW
-    with mlflow.start_run(run_name="XGBoost_Optimized_Run"):
-        # definition des parametres
-        params = {
-            'n_estimators': 200,
-            'max_depth': 8,
-            'learning_rate': 0.05,
-            'subsample': 0.8,
-            'colsample_bytree': 1.0,
-            'scale_pos_weight': 4,
-            'gamma': 0.2,
-            'tree_method': 'hist',
-            'random_state': 42,
-            'n_jobs': -1
-        }
-        # je log les parametres pour s'en souvenir
+def load():
+    X_train = pd.read_csv(DATA / "X_train.csv", dtype=np.float32)
+    X_test = pd.read_csv(DATA / "X_test.csv", dtype=np.float32)
+    y_train = pd.read_csv(DATA / "y_train.csv").values.ravel()
+    y_test = pd.read_csv(DATA / "y_test.csv").values.ravel()
+    for d in (X_train, X_test):
+        d.replace([np.inf, -np.inf], np.nan, inplace=True)
+        d.fillna(0, inplace=True)
+    return X_train, y_train, X_test, y_test
+
+
+def find_profit_threshold(y_true, y_prob):
+    grid = np.linspace(0.05, 0.95, 91)
+    best, best_t = -np.inf, 0.5
+    for t in grid:
+        y_pred = (y_prob >= t).astype(int)
+        tn, fp, fn, tp = confusion_matrix(y_true, y_pred, labels=[0, 1]).ravel()
+        profit = (
+            tn * BUSINESS.gain_per_good_loan
+            + fn * BUSINESS.loss_per_default
+            + fp * BUSINESS.opportunity_cost_per_rejection
+        )
+        if profit > best:
+            best, best_t = profit, float(t)
+    return best_t, float(best)
+
+
+def f1_at(y_true, y_prob, t):
+    y_pred = (y_prob >= t).astype(int)
+    tn, fp, fn, tp = confusion_matrix(y_true, y_pred, labels=[0, 1]).ravel()
+    prec = tp / max(tp + fp, 1)
+    rec = tp / max(tp + fn, 1)
+    return float(2 * prec * rec / max(prec + rec, 1e-12)), float(prec), float(rec)
+
+
+def log_pr_curve(y_true, y_prob, out_path: Path):
+    p, r, _ = precision_recall_curve(y_true, y_prob)
+    fig, ax = plt.subplots(figsize=(8, 5))
+    ax.plot(r, p)
+    ax.set_xlabel("Recall")
+    ax.set_ylabel("Precision")
+    ax.set_title("PR curve")
+    ax.grid(True, alpha=0.3)
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=110)
+    plt.close(fig)
+
+
+def log_shap_summary(model, X_sample, out_path: Path):
+    explainer = shap.TreeExplainer(model)
+    sv = explainer.shap_values(X_sample)
+    if isinstance(sv, list):
+        sv = sv[1]
+    plt.figure(figsize=(10, 7))
+    shap.summary_plot(sv, X_sample, show=False)
+    plt.tight_layout()
+    plt.savefig(out_path, dpi=110)
+    plt.close()
+
+
+def run_one(run_name: str, params: dict, X_train, y_train, X_test, y_test) -> dict:
+    with mlflow.start_run(run_name=run_name) as run:
         mlflow.log_params(params)
-        print("Parametres loggés dans MLflow")
+        pos_weight = (len(y_train) - y_train.sum()) / max(y_train.sum(), 1)
+        mlflow.log_param("scale_pos_weight", float(pos_weight))
 
-        # Entrainement
-        print("Entrainement du modele...")
-        model = xgb.XGBClassifier(**params)
-        model.fit(X_train, y_train)
-
-        #Predictions
+        model = XGBClassifier(
+            **params,
+            scale_pos_weight=pos_weight,
+            tree_method="hist",
+            eval_metric="auc",
+            random_state=42,
+            n_jobs=-1,
+        )
+        model.fit(X_train, y_train, eval_set=[(X_test, y_test)], verbose=False)
         y_prob = model.predict_proba(X_test)[:, 1]
 
-        # Clacul des Metriques Techniques
-        auc_score = roc_auc_score(y_test, y_prob)
-        mlflow.log_metric("roc_auc", auc_score)
-        print(f"ROC-AUC: {auc_score:.4f}")
+        auc = float(roc_auc_score(y_test, y_prob))
+        t_profit, max_profit = find_profit_threshold(y_test, y_prob)
+        f1, prec, rec = f1_at(y_test, y_prob, t_profit)
 
-        # Calcul du profit (Metric business)
-        precision, recall, thresholds = precision_recall_curve(y_test, y_prob)
-        # logique de profit
-        AVG_LOAN = 15000
-        INTEREST = 0.10
-        GAIN_TP = AVG_LOAN * INTEREST
-        COST_FN = -AVG_LOAN
+        mlflow.log_metrics({
+            "roc_auc": auc,
+            "profit_total_usd": max_profit,
+            "optimal_threshold": t_profit,
+            "f1_at_optimal": f1,
+            "precision_at_optimal": prec,
+            "recall_at_optimal": rec,
+        })
 
-        # je calcule le profit max possible
-        max_profit = -float('inf')
-        best_threshold = 0.5
+        # artifacts
+        tmp = Path("/tmp/mlflow_tmp")
+        tmp.mkdir(exist_ok=True)
+        pr_png = tmp / "pr_curve.png"
+        shap_png = tmp / "shap_summary.png"
+        thr_pkl = tmp / "threshold.pkl"
+        log_pr_curve(y_test, y_prob, pr_png)
+        log_shap_summary(model, X_test.sample(min(len(X_test), 500), random_state=0), shap_png)
+        joblib.dump(t_profit, thr_pkl)
+        mlflow.log_artifact(str(pr_png))
+        mlflow.log_artifact(str(shap_png))
+        mlflow.log_artifact(str(thr_pkl))
+        mlflow.sklearn.log_model(model, name="model")
 
-        # Optimisation rapide du seuil pour le log
-        thresholds_check = np.linspace(0, 1, 101)
-        for t in thresholds_check:
-            y_pred_t = (y_prob >= t).astype(int)
-            # TP: Vrais Défauts stoppés (Gain = 0 car perte évitée, mais on économise COST_FN)
-            # FN: Défauts ratés (Perte = COST_FN)
-            # TN: Bons payeurs acceptés (Gain = GAIN_TP)
-            # FP: Bons payeurs refusés (Gain = 0, manque à gagner)
-
-            # Note: Pour simplifier le calcul vectorisé :
-            # Profit = (TN * GAIN_TP) + (FN * COST_FN)
-            # Masques booléens
-            tn = ((y_test == 0) & (y_pred_t == 0)).sum()
-            fn = ((y_test == 1) & (y_pred_t == 0)).sum()
-
-            profit = (tn * GAIN_TP) + (fn * COST_FN)
-            if profit > max_profit:
-                max_profit = profit
-                best_threshold = t
+        print(f"[mlflow] {run_name}: AUC={auc:.4f} profit=${max_profit/1e6:.2f}M thr={t_profit:.3f}")
+        return {
+            "run_id": run.info.run_id,
+            "run_name": run_name,
+            "roc_auc": auc,
+            "profit_total_usd": max_profit,
+            "optimal_threshold": t_profit,
+        }
 
 
-        mlflow.log_metric("max_profit_usd", max_profit)
-        mlflow.log_metric("optimal_threshold", best_threshold)
-        print(f"Profit Max: {max_profit/1e6:.2f} M$ (Seuil: {best_threshold:.2f})")
+def main():
+    X_train, y_train, X_test, y_test = load()
 
-        #  Sauvegarde du Modèle dans MLflow
-        # MLflow sauvegarde le modèle ET l'environnement nécessaire (versions de pandas, etc.)
-        print("Sauvegarde du modèle dans MLflow...")
-        mlflow.xgboost.log_model(model, "model")
+    experiments = [
+        ("baseline", {
+            "n_estimators": 300, "max_depth": 6, "learning_rate": 0.08,
+            "subsample": 0.85, "colsample_bytree": 0.85, "min_child_weight": 2,
+            "gamma": 0.1,
+        }),
+        ("deeper", {
+            "n_estimators": 500, "max_depth": 8, "learning_rate": 0.05,
+            "subsample": 0.8, "colsample_bytree": 0.8, "min_child_weight": 3,
+            "gamma": 0.2,
+        }),
+        ("regularized", {
+            "n_estimators": 600, "max_depth": 5, "learning_rate": 0.05,
+            "subsample": 0.7, "colsample_bytree": 0.7, "min_child_weight": 5,
+            "gamma": 0.3, "reg_lambda": 2.0,
+        }),
+    ]
 
-        # On sauvegarde aussi les "artifacts" manuels (features, seuil)
-        joblib.dump(X_train.columns.tolist(), "features.pkl")
-        joblib.dump(best_threshold, "threshold.pkl")
-        mlflow.log_artifact("features.pkl")
-        mlflow.log_artifact("threshold.pkl")
+    # If tuning has already produced best params, sweep them too.
+    tuned_json = DATA / "tuning_best_params.json"
+    if tuned_json.exists():
+        experiments.append(("tuned", json.loads(tuned_json.read_text())))
 
-        print(" Run terminé ! Vérifie l'interface MLflow.")
+    summaries = [run_one(name, p, X_train, y_train, X_test, y_test) for name, p in experiments]
+    best = max(summaries, key=lambda s: s["profit_total_usd"])
+    print(f"\n[mlflow] BEST run: {best['run_name']} (profit ${best['profit_total_usd']/1e6:.2f}M)")
+
+    client = MlflowClient()
+    try:
+        client.create_registered_model(REGISTERED_NAME)
+    except Exception:
+        pass
+    mv = client.create_model_version(
+        name=REGISTERED_NAME,
+        source=f"runs:/{best['run_id']}/model",
+        run_id=best["run_id"],
+    )
+    client.transition_model_version_stage(
+        name=REGISTERED_NAME, version=mv.version,
+        stage="Staging", archive_existing_versions=True,
+    )
+    print(f"[mlflow] registered {REGISTERED_NAME} v{mv.version} -> Staging")
+
 
 if __name__ == "__main__":
     main()
-
-
-
-
-

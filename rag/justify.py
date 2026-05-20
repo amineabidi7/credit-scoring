@@ -1,29 +1,16 @@
 """
-rag/justify.py
---------------
-Claude-generated, citation-bearing refusal letter.
+Claude-generated, citation-bearing decision letter (refusal or approval).
 
-Inputs:
-  * client_features  : per-client top SHAP features + their values
-  * passages         : retrieved regulatory passages (rag/retrieve.py)
-  * probability      : model's P(default)
-  * threshold        : decision cutoff
-
-Output:
-  * letter           : Markdown text with inline citations like (Basel III, p.42)
-  * citations        : structured [{source, page}, ...] used by the letter
-
-Prompt caching: the (long, static) regulatory context block is sent with
-`cache_control: ephemeral` so re-running for many clients in a batch only
-pays full price on the first call. The (short, dynamic) per-client block is
-appended after the cache breakpoint.
+The long static regulatory context block is sent with `cache_control:
+ephemeral` so re-running for many clients in a batch only pays full price
+on the first call. The short per-client block sits after the cache
+breakpoint.
 """
 from __future__ import annotations
 
 import json
 import os
 from datetime import date
-from typing import Optional
 
 MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-4-6")
 MAX_TOKENS = int(os.getenv("CLAUDE_MAX_TOKENS", "900"))

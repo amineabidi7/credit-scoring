@@ -1,94 +1,87 @@
-import pandas as pd
-import numpy as np
+"""
+Audit d'équité sur le modèle XGBoost.
+
+Mesure le taux de rejet et le taux de faux positifs par groupe
+home_ownership (MORTGAGE, RENT, OWN) avec fairlearn.
+
+    python fairness_analysis.py
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
 import joblib
 import matplotlib.pyplot as plt
-import seaborn as sns
-from fairlearn.metrics import MetricFrame
-from fairlearn.metrics import selection_rate, false_positive_rate, count
-from sklearn.metrics import accuracy_score
+import numpy as np
+import pandas as pd
+from fairlearn.metrics import MetricFrame, count, false_positive_rate, selection_rate
 
-# --- 1. Chargement ---
-print("Chargement des données et du modèle...")
-path = 'data/'
-# je charge X_test
-X_test = pd.read_csv(path + 'X_test.csv', dtype=np.float32)
-# je charge y_test (les vraies réponses)
-y_test = pd.read_csv(path + 'y_test.csv').values.ravel()
+from config import PATHS
 
-# Nettoyage de sécurité
-X_test = X_test.replace([np.inf, -np.inf], np.nan).fillna(0)
 
-# Chargement du cerveau (Modèle) et de la règle (Seuil)
-model = joblib.load('data/modele_xgboost_opti.pkl')
-threshold = joblib.load('data/model_threshold.pkl')
-print(f"Modèle chargé. Seuil de décision utilisé : {threshold}")
+def main() -> None:
+    data_dir = Path(PATHS.data_dir)
 
-# --- 2. Reconstitution du Groupe Sensible ---
-# Le modèle voit "home_ownership_RENT = 1", mais pour l'audit, on veut une colonne "Statut" avec écrit "RENT".
-print("Reconstitution des profils (Propriétaire vs Locataire)...")
+    X_test = pd.read_csv(data_dir / "X_test.csv", dtype=np.float32)
+    y_test = pd.read_csv(data_dir / "y_test.csv").values.ravel()
+    X_test = X_test.replace([np.inf, -np.inf], np.nan).fillna(0)
 
-#  les colonnes qui parlent de propriété
-home_cols = [c for c in X_test.columns if 'home_ownership' in c]
+    model_path = Path(PATHS.model) if Path(PATHS.model).exists() else Path(PATHS.model_baseline)
+    model = joblib.load(model_path)
+    threshold = float(joblib.load(PATHS.threshold))
+    print(f"Modèle: {model_path.name} | seuil: {threshold:.3f}")
 
-# Astuce pandas :  quelle colonne a un "1" et je prend son nom
-# idxmax donne le nom de la colonne active
-X_test['Sensitive_Status'] = X_test[home_cols].idxmax(axis=1)
-#  le nom (ex: "home_ownership_RENT" devient "RENT")
-X_test['Sensitive_Status'] = X_test['Sensitive_Status'].apply(lambda x: x.replace('home_ownership_', ''))
+    # Reconstituer le statut de propriété à partir des one-hots
+    home_cols = [c for c in X_test.columns if "home_ownership" in c]
+    X_test["status"] = (
+        X_test[home_cols].idxmax(axis=1).str.replace("home_ownership_", "")
+    )
 
-#  filtrage pour ne garder que les 3 gros groupes (ignorer les 'OTHER' ou 'NONE' qui sont rares)
-main_groups = ['MORTGAGE', 'RENT', 'OWN']
-mask = X_test['Sensitive_Status'].isin(main_groups)
-X_test_filtered = X_test[mask]
-y_test_filtered = y_test[mask]
+    main_groups = ["MORTGAGE", "RENT", "OWN"]
+    mask = X_test["status"].isin(main_groups)
+    X_test = X_test[mask]
+    y_test = y_test[mask]
+    print("\nRépartition des clients testés :")
+    print(X_test["status"].value_counts())
 
-print("\nRépartition des clients testés :")
-print(X_test_filtered['Sensitive_Status'].value_counts())
+    X_for_pred = X_test.drop(columns=["status"])
+    y_prob = model.predict_proba(X_for_pred)[:, 1]
+    y_pred = (y_prob >= threshold).astype(int)
 
-# --- 3. Prédictions ---
-# enlèver la colonne 'Sensitive_Status' car le modèle ne la connait pas sous cette forme
-X_for_pred = X_test_filtered.drop(columns=['Sensitive_Status'])
-y_prob = model.predict_proba(X_for_pred)[:, 1]
+    metrics = {
+        "Taux de rejet": selection_rate,
+        "Taux d'erreur sur les honnêtes (FPR)": false_positive_rate,
+        "N clients": count,
+    }
+    frame = MetricFrame(
+        metrics=metrics,
+        y_true=y_test,
+        y_pred=y_pred,
+        sensitive_features=X_test["status"],
+    )
 
-#  appliquer le seuil optimisé (0.27)
-y_pred = (y_prob >= threshold).astype(int)
+    print("\nRésultats par groupe :")
+    print(frame.by_group)
 
-# --- 4. Analyse d'Équité (The Fairness Check) ---
-#  définir ce qu'on veut mesurer
-metrics = {
-    'Taux de Rejet (Selection Rate)': selection_rate,
-    'Taux d\'Erreur sur les Honnêtes (FPR)': false_positive_rate, # Très important !
-    'Nombre de clients': count
-}
+    fig, ax = plt.subplots(figsize=(12, 6))
+    frame.by_group[["Taux de rejet", "Taux d'erreur sur les honnêtes (FPR)"]].plot(
+        kind="bar",
+        ax=ax,
+        color=["#3498db", "#e74c3c"],
+        edgecolor="black",
+    )
+    ax.set_title("Audit d'équité — taux de rejet et FPR par statut résidentiel")
+    ax.set_xlabel("Statut résidentiel")
+    ax.set_ylabel("Pourcentage")
+    ax.set_xticklabels(ax.get_xticklabels(), rotation=0)
+    ax.grid(axis="y", linestyle="--", alpha=0.7)
+    ax.legend(loc="upper right")
+    fig.tight_layout()
 
-# MetricFrame calcule tout ça par groupe
-grouped_metric = MetricFrame(
-    metrics=metrics,
-    y_true=y_test_filtered,
-    y_pred=y_pred,
-    sensitive_features=X_test_filtered['Sensitive_Status']
-)
+    out = data_dir / "fairness_audit.png"
+    fig.savefig(out, dpi=110, bbox_inches="tight")
+    print(f"\nGraphique sauvegardé : {out}")
 
-print("\n--- RÉSULTATS DÉTAILLÉS PAR GROUPE ---")
-print(grouped_metric.by_group)
 
-# --- 5. Visualisation ---
-#  préparer le graphique
-results = grouped_metric.by_group[['Taux de Rejet (Selection Rate)', 'Taux d\'Erreur sur les Honnêtes (FPR)']]
-
-results.plot(
-    kind='bar',
-    figsize=(12, 6),
-    color=['#3498db', '#e74c3c'], # Bleu et Rouge
-    edgecolor='black'
-)
-
-plt.title("Audit d'Équité : Le modèle est-il plus sévère avec les Locataires ?", fontsize=14)
-plt.ylabel("Pourcentage")
-plt.xlabel("Statut Résidentiel")
-plt.xticks(rotation=0)
-plt.grid(axis='y', linestyle='--', alpha=0.7)
-plt.legend(loc='upper right')
-
-print("\nAffichage du graphique...")
-plt.show()
+if __name__ == "__main__":
+    main()

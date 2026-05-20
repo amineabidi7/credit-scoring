@@ -1,19 +1,9 @@
 """
-counterfactuals.py
-------------------
 DiCE-based counterfactual explanations for refused clients.
 
-Given a client predicted "REFUSED", find the *minimal realistic edits* that
-would flip the decision to "APPROVED". Only continuous features the client
-can plausibly change are considered:
-
-    annual_inc, loan_amnt, dti, installment, term, emp_length
-
-Categorical features (grade, sub_grade, home_ownership) and one-hot columns
-are *frozen* — recommending "change your grade from C to A" is not
-actionable.
-
-API:
+Given a client predicted REFUSED, find the minimal realistic edits that
+would flip the decision. Only continuous features the client can plausibly
+change are varied; categoricals (grade, home_ownership) are frozen.
 
     suggestions = recommend(client_row, n=3)
     -> list[ {'changes': {...}, 'new_probability': float, 'narrative': str} ]
@@ -26,7 +16,7 @@ import joblib
 import numpy as np
 import pandas as pd
 
-from config_v2 import PATHS
+from config import PATHS
 
 ACTIONABLE_NUMERIC = [
     "annual_inc",
@@ -62,12 +52,12 @@ _BACKGROUND = None
 def _load():
     global _MODEL, _FEATURES, _BACKGROUND
     if _MODEL is None:
-        path = PATHS.model_v2 if Path(PATHS.model_v2).exists() else PATHS.model_v2_baseline
+        path = PATHS.model if Path(PATHS.model).exists() else PATHS.model_baseline
         _MODEL = joblib.load(path)
-        _FEATURES = joblib.load(PATHS.features_v2)
+        _FEATURES = joblib.load(PATHS.features)
         # background set for DiCE genetic search — random sample so the
         # value-range bounds cover the full distribution (not just first rows)
-        bg = pd.read_csv(Path(PATHS.data_dir) / "X_train_v2.csv", dtype=np.float32)
+        bg = pd.read_csv(Path(PATHS.data_dir) / "X_train.csv", dtype=np.float32)
         bg = bg.sample(n=min(10000, len(bg)), random_state=42).reset_index(drop=True)
         bg.replace([np.inf, -np.inf], np.nan, inplace=True)
         bg.fillna(0, inplace=True)
@@ -130,8 +120,8 @@ def recommend(client_row, n: int = 3, threshold: float | None = None) -> list[di
 
     if threshold is None:
         from pathlib import Path as _Path
-        from config_v2 import PATHS as _PATHS
-        _tp = _Path(_PATHS.threshold_v2)
+        from config import PATHS as _PATHS
+        _tp = _Path(_PATHS.threshold)
         threshold = float(joblib.load(_tp)) if _tp.exists() else 0.5
 
     if isinstance(client_row, pd.DataFrame):
@@ -187,15 +177,15 @@ def recommend(client_row, n: int = 3, threshold: float | None = None) -> list[di
 
 def main():
     """Smoke test: pick a high-risk row from the test set, generate CFs."""
-    print("[v2] loading test set ...")
-    X_test = pd.read_csv(Path(PATHS.data_dir) / "X_test_v2.csv", dtype=np.float32)
+    print("loading test set ...")
+    X_test = pd.read_csv(Path(PATHS.data_dir) / "X_test.csv", dtype=np.float32)
     X_test.replace([np.inf, -np.inf], np.nan, inplace=True)
     X_test.fillna(0, inplace=True)
 
     model, *_ = _load()
     probs = model.predict_proba(X_test)[:, 1]
     high_risk_idx = int(np.argmax(probs))
-    print(f"[v2] highest-risk client: index={high_risk_idx} P(default)={probs[high_risk_idx]:.3f}")
+    print(f"highest-risk client: index={high_risk_idx} P(default)={probs[high_risk_idx]:.3f}")
 
     suggestions = recommend(X_test.iloc[[high_risk_idx]], n=3)
     for i, s in enumerate(suggestions, 1):
