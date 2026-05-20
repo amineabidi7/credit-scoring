@@ -1,0 +1,28 @@
+# Raw + intermediate data (mount as volume instead of baking into images)
+data/accepted_2007_to_2018Q4.csv
+data/lending_club_cleaned.csv
+data/X_train*.csv
+data/X_test*.csv
+data/y_train*.csv
+data/y_test*.csv
+data/chroma_v2/
+
+# MLflow store
+mlruns/
+mlflow.db
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.venv/
+venv/
+
+# IDE / system
+.idea/
+.vscode/
+.DS_Store
+*.swp
+.claude/

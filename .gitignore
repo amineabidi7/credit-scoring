@@ -1,0 +1,10 @@
+.env
+.env.local
+.venv/
+__pycache__/
+*.pyc
+mlruns/
+mlflow.db
+data/*.csv
+data/chroma*/
+data/regulatory_pdfs/

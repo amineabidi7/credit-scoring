@@ -1,0 +1,47 @@
+# docker compose up --build
+#
+# Three services share the same image but different commands:
+#   * api       — FastAPI on :8000
+#   * ui        — Streamlit on :8501
+#   * chroma    — standalone ChromaDB server on :8001 (optional; the API
+#                 and UI use the same persisted file collection by default)
+#
+# Models + data are mounted from ./data so the image stays small and the
+# pipeline can be re-run on the host without rebuilds.
+services:
+  api:
+    build: .
+    image: credit-scoring-v2:latest
+    container_name: credit-scoring-api
+    command: uvicorn api.main:app --host 0.0.0.0 --port 8000
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - CLAUDE_MODEL=${CLAUDE_MODEL:-claude-sonnet-4-20250514}
+    restart: unless-stopped
+
+  ui:
+    image: credit-scoring-v2:latest
+    container_name: credit-scoring-ui
+    depends_on:
+      - api
+    command: streamlit run app_v2.py --server.address 0.0.0.0 --server.port 8501
+    ports:
+      - "8501:8501"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+    restart: unless-stopped
+
+  chroma:
+    image: chromadb/chroma:latest
+    container_name: credit-scoring-chroma
+    ports:
+      - "8001:8000"
+    volumes:
+      - ./data/chroma_v2:/chroma/chroma
+    restart: unless-stopped

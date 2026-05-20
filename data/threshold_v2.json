@@ -1,0 +1,50 @@
+{
+  "config": {
+    "avg_loan": 15000.0,
+    "interest_rate": 0.1,
+    "loss_given_default": 1.0
+  },
+  "f1_optimal": {
+    "threshold": 0.5121506452560425,
+    "f1": 0.43917952385772874,
+    "precision": 0.3340716992130574,
+    "recall": 0.6407886400059633
+  },
+  "profit_optimal": {
+    "threshold": 0.44,
+    "max_profit_usd": -155076000.0
+  },
+  "scenarios": [
+    {
+      "label": "Standard (0.50)",
+      "threshold": 0.5,
+      "recall": 0.6628899407401886,
+      "precision": 0.32775284936378796,
+      "defaults_caught": 35572,
+      "defaults_missed_FN": 18090,
+      "good_clients_rejected_FP": 72961,
+      "profit_total_usd": -167502000.0
+    },
+    {
+      "label": "F1-optimal (0.512)",
+      "threshold": 0.5121506452560425,
+      "recall": 0.6407886400059633,
+      "precision": 0.3340716992130574,
+      "defaults_caught": 34386,
+      "defaults_missed_FN": 19276,
+      "good_clients_rejected_FP": 68544,
+      "profit_total_usd": -172041000.0
+    },
+    {
+      "label": "Profit-optimal (0.440)",
+      "threshold": 0.44,
+      "recall": 0.7630352949945958,
+      "precision": 0.29967431478025397,
+      "defaults_caught": 40946,
+      "defaults_missed_FN": 12716,
+      "good_clients_rejected_FP": 95689,
+      "profit_total_usd": -155076000.0
+    }
+  ],
+  "production_threshold": 0.44
+}
